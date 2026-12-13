@@ -1,6 +1,16 @@
 local draft,revision,parentMenu,parentResource
+local hosted
+local ui = setmetatable({}, { __index = function(_, key)
+    if hosted and hosted.active() then return hosted[key] end
+    return pr_lib[key]
+end })
+
+local function notifyAdmin(description, kind)
+    if hosted and hosted.active() and hosted.notify(description, kind) then return end
+    pr_lib.Notify({ title = locale('admin.title'), description = description, type = kind })
+end
 local function t(key,...) return locale('admin.'..key,...) end
-local function notify(key) pr_lib.Notify({title=t('title'),description=t(key),type='error'}) end
+local function notify(key) notifyAdmin(t(key), 'error') end
 local function split(value)
     local result={}; for token in tostring(value or ''):gmatch('[^,;]+') do
         local item=token:match('^%s*(.-)%s*$'); if item~='' then result[#result+1]=item end
@@ -15,20 +25,20 @@ local function input(label,value)
 end
 local function check(label,value) return {type='checkbox',label=t(label),checked=value} end
 local function menu(id,title,options,parent)
-    pr_lib.registerContext({id='mm_radio:admin:'..id,title=t(title),menu=parent and 'mm_radio:admin:'..parent or parentMenu,
+    ui.registerContext({id='mm_radio:admin:'..id,title=t(title),menu=parent and 'mm_radio:admin:'..parent or parentMenu,
         menuResource=not parent and parentResource or nil,options=options})
-    pr_lib.showContext('mm_radio:admin:'..id)
+    ui.showContext('mm_radio:admin:'..id)
 end
 local root
 local function save()
     local result=pr_lib.callback.await('mm_radio:admin:save',false,draft,revision)
     if not result or not result.ok then notify(result and result.error or 'save_failed'); return end
     revision=result.packet.revision; draft=RadioConfig.copy(result.packet.settings)
-    pr_lib.Notify({title=t('title'),description=t('saved'),type='success'})
+    notifyAdmin(t('saved'), 'success')
     root()
 end
 local function general()
-    local values=pr_lib.inputDialog(t('general'),{
+    local values=ui.inputDialog(t('general'),{
         check('commands',draft.UseCommand),check('debug',draft.Debug),
         {type='select',label=t('overlay'),default=draft.Overlay,required=true,options={
             {value='default',label=t('overlay_default')},{value='always',label=t('overlay_always')},{value='never',label=t('overlay_never')}
@@ -42,14 +52,14 @@ local function general()
 end
 local function battery()
     local b=draft.Battery
-    local values=pr_lib.inputDialog(t('battery'),{check('enabled',b.state),slider('consume',b.consume,1,100),slider('depletion',b.depletionTime,0.1,1440,0.1)})
+    local values=ui.inputDialog(t('battery'),{check('enabled',b.state),slider('consume',b.consume,1,100),slider('depletion',b.depletionTime,0.1,1440,0.1)})
     if values then b.state,b.consume,b.depletionTime=values[1],values[2],values[3] end
     root()
 end
 local restricted
 local function restriction(channel)
     local entry=draft.RestrictedChannels[channel] or {type='job',name={}}
-    local values=pr_lib.inputDialog(t('restricted'),{
+    local values=ui.inputDialog(t('restricted'),{
         slider('channel',channel or 1,1,math.floor(draft.MaxFrequency)),
         {type='select',label=t('group_type'),default=entry.type,required=true,options={{value='job',label=t('jobs')},{value='gang',label=t('gangs')}}},
     })
@@ -66,7 +76,7 @@ local function restriction(channel)
             tags=true,searchable=true,searchPlaceholder=t(kind=='job' and 'search_jobs' or 'search_gangs'),
             required=true,minSelectedValues=1,maxSelectedValues=100}}
         if kind=='job' then fields[#fields+1]=check('require_duty',kind~=entry.type or RadioConfig.requiresDuty(entry)) end
-        local groups=pr_lib.inputDialog(t('restricted'),fields)
+        local groups=ui.inputDialog(t('restricted'),fields)
         if groups then
             if type(groups[1])~='table' or #groups[1]==0 then notify('invalid'); restricted(); return end
             for _,name in ipairs(groups[1]) do
@@ -96,7 +106,7 @@ restricted=function()
 end
 local names
 local function editName(key)
-    local values=pr_lib.inputDialog(t('names'),{input('pattern',key or ''),input('name',key and draft.RadioNames[key] or '')})
+    local values=ui.inputDialog(t('names'),{input('pattern',key or ''),input('name',key and draft.RadioNames[key] or '')})
     if values then if key then draft.RadioNames[key]=nil end; draft.RadioNames[values[1]]=values[2] end
     names()
 end
@@ -114,7 +124,7 @@ local defaults
 local function location(index)
     local entry=index and draft.Jammer.default[index]
     local coords=entry and entry.coords
-    local values=pr_lib.inputDialog(t('locations'),{
+    local values=ui.inputDialog(t('locations'),{
         check('current_position',not entry),slider('range',entry and entry.range or draft.Jammer.range.default,draft.Jammer.range.min,draft.Jammer.range.max,draft.Jammer.range.step),
         check('damage',entry and entry.canDamage or false),{type='input',label=t('allowed_channels'),default=entry and table.concat(entry.allowedChannels,', ') or ''},
     })
@@ -145,7 +155,7 @@ local function jammer()
     local image=assets.getPropImageUrl(j.model)
     menu('jammer','jammer',{
         {title=t('jammer_options'),description=j.model,image=image,metadata={{label=t('model'),value=j.model}},onSelect=function()
-            local values=pr_lib.inputDialog(t('jammer_options'),{
+            local values=ui.inputDialog(t('jammer_options'),{
                 check('enabled',j.state),input('model',j.model),{type='input',label=t('permissions'),default=table.concat(j.permission,', ')},
                 slider('min_range',j.range.min,1,1000,0.1),slider('max_range',j.range.max,1,1000,0.1),
                 slider('default_range',j.range.default,1,1000,0.1),slider('step',j.range.step,0.1,100,0.1),
@@ -179,5 +189,18 @@ local function openAdmin(parent,resource)
     root()
     return true
 end
-RegisterNetEvent('mm_radio:admin:open',function() openAdmin() end)
-exports('OpenAdminMenu',openAdmin)
+RegisterNetEvent('mm_radio:admin:open', function()
+    if source == 65535 and not (hosted and hosted.active()) then openAdmin() end
+end)
+exports('OpenAdminMenu', function(...)
+    if hosted and hosted.active() then return false end
+    return openAdmin(...)
+end)
+exports('ForgeBossAdminContext', function(packet, publish)
+    if GetInvokingResource() ~= 'forge-boss' then return { error = 'no_permission' } end
+    if not hosted then
+        local create = pr_lib.load('@forge-boss/context_adapter', nil, true)
+        hosted = create('mm_radio:admin', function() openAdmin() end)
+    end
+    return hosted.handle(packet, publish)
+end)

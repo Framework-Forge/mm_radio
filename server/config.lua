@@ -9,7 +9,8 @@ end
 local function packet() return {generation=generation,revision=revision,settings=RadioConfig.current()} end
 function RadioConfig.isAdmin(src)
     if not src or src<=0 then return false end
-    if IsPlayerAceAllowed(src,'mm_radio.admin') or IsPlayerAceAllowed(src,'pr_bridge.admin') then return true end
+    local hasAce = pr_lib.ace.isPlayerAceAllowed
+    if hasAce(src,'mm_radio.admin') or hasAce(src,'pr_bridge.admin') or hasAce(src,'command.radioadmin') then return true end
     if type(GetResourceState)=='function' and GetResourceState('forge-core')=='started' then
         local ok,allowed=pcall(function() return exports['forge-core']:CanManageServerSettings(src) end)
         if ok and allowed==true then return true end
@@ -50,6 +51,12 @@ pr_lib.callback.register('mm_radio:admin:save',function(src,value,expectedRevisi
     TriggerEvent('mm_radio:server:configChanged',old,RadioConfig.current())
     return {ok=true,packet=packet()}
 end)
-pr_lib.addCommand('radioadmin',{help=locale('admin.title'),params={}},function(src)
+exports('CanOpenForgeBossPanel', function(src)
+    return GetInvokingResource() == 'forge-boss' and RadioConfig.isAdmin(src)
+end)
+pr_lib.addCommand('radioadmin', {
+    help = locale('admin.title'), access = 'admin', ace = 'command.radioadmin',
+    canAccess = RadioConfig.isAdmin, suggestionAccess = RadioConfig.isAdmin,
+}, function(src)
     if RadioConfig.isAdmin(src) then TriggerClientEvent('mm_radio:admin:open',src) end
 end)
